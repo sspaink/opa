@@ -443,6 +443,38 @@ This is because the index lookup for `{"user": "bob", "group": "admins"}` return
 document rules with _different values_, `true` and `false`, whereas the indexer query for
 `{"user": "alice"}` only returns rules with value `true`.
 
+#### Early exit in array comprehensions
+
+An array comprehension whose result is only read at index `0` stops evaluating once it has
+found its first element:
+
+```rego
+package earlyexit.comprehension
+
+first_admin := [user |
+    some user in input.users
+    "admin" in user.roles
+][0]
+```
+
+This also applies when the comprehension is assigned to a variable, as long as every use of
+that variable reads index `0`:
+
+```rego
+package earlyexit.comprehension
+
+first_admin_name := admins[0].name if {
+    admins := [user | some user in input.users; "admin" in user.roles]
+}
+```
+
+If the array is used any other way, for example passed to `count`, returned from the rule, or
+read at another index, the comprehension is evaluated in full. So are comprehensions memoized
+by [comprehension indexing](#comprehension-indexing).
+
+As with early exit in rules, the elements after the first are never evaluated, so errors and
+side effects such as `print` or `http.send` calls they would have caused don't happen.
+
 ### Comprehension Indexing
 
 Rego does not support mutation. As a result, certain operations like "group by" require

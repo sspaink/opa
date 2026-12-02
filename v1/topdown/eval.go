@@ -1681,13 +1681,14 @@ func (e *eval) biunifyComprehension(a, b *ast.Term, b1, b2 *bindings, swap bool,
 
 	e.instr.counterIncr(evalOpComprehensionCacheMiss)
 
-	switch a := a.Value.(type) {
+	switch x := a.Value.(type) {
 	case *ast.ArrayComprehension:
-		return e.biunifyComprehensionArray(a, b, b1, b2, iter)
+		firstOnly := e.earlyExit && e.compiler.ComprehensionFirstOnly(a)
+		return e.biunifyComprehensionArray(x, firstOnly, b, b1, b2, iter)
 	case *ast.SetComprehension:
-		return e.biunifyComprehensionSet(a, b, b1, b2, iter)
+		return e.biunifyComprehensionSet(x, b, b1, b2, iter)
 	case *ast.ObjectComprehension:
-		return e.biunifyComprehensionObject(a, b, b1, b2, iter)
+		return e.biunifyComprehensionObject(x, b, b1, b2, iter)
 	}
 
 	return internalErr(e.query[e.index].Location, "illegal comprehension type")
@@ -1864,17 +1865,23 @@ func (e *eval) amendComprehension(a *ast.Term, b1 *bindings) (*ast.Term, error) 
 	return cpyA, nil
 }
 
-func (e *eval) biunifyComprehensionArray(x *ast.ArrayComprehension, b *ast.Term, b1, b2 *bindings, iter unifyIterator) error {
+// biunifyComprehensionArray stops at the first element when firstOnly is set,
+// i.e. when the compiler found that nothing reads past index 0.
+func (e *eval) biunifyComprehensionArray(x *ast.ArrayComprehension, firstOnly bool, b *ast.Term, b1, b2 *bindings, iter unifyIterator) error {
 	child := evalPool.Get()
 	defer evalPool.Put(child)
 
 	e.closure(x.Body, child)
+	child.findOne = firstOnly
 
 	var elements []*ast.Term
 	err := child.Run(func(child *eval) error {
 		elements = append(elements, child.bindings.Plug(x.Term))
 		return nil
 	})
+	if firstOnly {
+		err = suppressEarlyExit(err)
+	}
 	if err != nil {
 		return err
 	}

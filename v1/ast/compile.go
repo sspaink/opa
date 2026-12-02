@@ -164,6 +164,7 @@ type Compiler struct {
 	deprecatedBuiltinsMap      map[string]struct{}           // set of deprecated, but not removed, built-in functions
 	enablePrintStatements      bool                          // indicates if print statements should be elided (default)
 	comprehensionIndices       map[*Term]*ComprehensionIndex // comprehension key index
+	comprehensionFirstOnly     map[*Term]struct{}            // array comprehensions only read at index 0
 	initialized                bool                          // indicates if init() has been called
 	debug                      debug.Debug                   // emits debug information produced during compilation
 	schemaSet                  *SchemaSet                    // user-supplied schemas for input and data documents
@@ -440,18 +441,19 @@ type stage struct {
 func NewCompiler() *Compiler {
 
 	c := &Compiler{
-		Modules:               map[string]*Module{},
-		RewrittenVars:         map[Var]Var{},
-		Required:              &Capabilities{},
-		externalSources:       util.NewHasherMap[Ref, ExternalRuleSource](RefEqual),
-		maxErrs:               CompileErrorLimitDefault,
-		mu:                    &sync.Mutex{},
-		after:                 map[string][]CompilerStageDefinition{},
-		unsafeBuiltinsMap:     map[string]struct{}{},
-		deprecatedBuiltinsMap: map[string]struct{}{},
-		comprehensionIndices:  map[*Term]*ComprehensionIndex{},
-		debug:                 debug.Discard(),
-		defaultRegoVersion:    DefaultRegoVersion,
+		Modules:                map[string]*Module{},
+		RewrittenVars:          map[Var]Var{},
+		Required:               &Capabilities{},
+		externalSources:        util.NewHasherMap[Ref, ExternalRuleSource](RefEqual),
+		maxErrs:                CompileErrorLimitDefault,
+		mu:                     &sync.Mutex{},
+		after:                  map[string][]CompilerStageDefinition{},
+		unsafeBuiltinsMap:      map[string]struct{}{},
+		deprecatedBuiltinsMap:  map[string]struct{}{},
+		comprehensionIndices:   map[*Term]*ComprehensionIndex{},
+		comprehensionFirstOnly: map[*Term]struct{}{},
+		debug:                  debug.Discard(),
+		defaultRegoVersion:     DefaultRegoVersion,
 	}
 
 	c.ModuleTree = NewModuleTree(nil)
@@ -753,6 +755,15 @@ func (c *Compiler) Failed() bool {
 // If no index is found, returns nil.
 func (c *Compiler) ComprehensionIndex(term *Term) *ComprehensionIndex {
 	return c.comprehensionIndices[term]
+}
+
+// ComprehensionFirstOnly reports whether term is an array comprehension in a
+// compiled module whose result is only ever read at index 0, as in
+// [x | some x in xs; x > 0][0]. Elements after the first cannot affect such a
+// rule, so an evaluator may stop once it has found the first one.
+func (c *Compiler) ComprehensionFirstOnly(term *Term) bool {
+	_, ok := c.comprehensionFirstOnly[term]
+	return ok
 }
 
 // GetArity returns the number of args a function referred to by ref takes. If
@@ -1242,6 +1253,12 @@ func (c *Compiler) buildComprehensionIndices() {
 			c.counterAdd(compileStageComprehensionIndexBuild, n)
 			return false
 		})
+
+		// Whole rules, so that variables shared with else bodies (e.g. function
+		// args) are seen by the use counts.
+		for _, r := range c.Modules[name].Rules {
+			buildFirstOnlyComprehensions(r, c.comprehensionFirstOnly)
+		}
 	}
 
 	varVisitorPool.Put(vis)
@@ -4539,6 +4556,87 @@ func buildComprehensionIndices(
 		return false
 	})
 	return n
+}
+
+// buildFirstOnlyComprehensions records the array comprehensions in rule that
+// are assigned to a variable which is read at index 0 and nowhere else. That is
+// the compiled form of [x | ...][0]:
+//
+//	__local0__ = [x | ...]
+//	y = __local0__[0]
+//
+// Any other occurrence, including one that binds the variable before the
+// assignment (which would turn it into a comparison), disqualifies it.
+func buildFirstOnlyComprehensions(rule *Rule, result map[*Term]struct{}) {
+	var candidates map[Var]*Term
+	WalkExprs(rule, func(expr *Expr) bool {
+		if v, term := firstOnlyCandidate(expr); term != nil {
+			if candidates == nil {
+				candidates = map[Var]*Term{}
+			}
+			if _, ok := candidates[v]; ok {
+				candidates[v] = nil // assigned more than once
+			} else {
+				candidates[v] = term
+			}
+		}
+		return false
+	})
+	if len(candidates) == 0 {
+		return
+	}
+
+	uses := make(map[Var]int, len(candidates))
+	WalkVars(rule, func(v Var) bool {
+		if _, ok := candidates[v]; ok {
+			uses[v]++
+		}
+		return false
+	})
+	firstReads := make(map[Var]int, len(candidates))
+	WalkRefs(rule, func(ref Ref) bool {
+		if v, ok := ref[0].Value.(Var); ok && len(ref) > 1 && isIntZero(ref[1]) {
+			if _, ok := candidates[v]; ok {
+				firstReads[v]++
+			}
+		}
+		return false
+	})
+
+	for v, term := range candidates {
+		if term != nil && firstReads[v] > 0 && uses[v] == firstReads[v]+1 {
+			result[term] = struct{}{}
+		}
+	}
+}
+
+// firstOnlyCandidate returns the var and array comprehension of an expression
+// shaped like `<var> = <array comprehension>`, or nil if it is not one.
+func firstOnlyCandidate(expr *Expr) (Var, *Term) {
+	if !expr.IsEquality() || expr.Negated || len(expr.With) > 0 {
+		return "", nil
+	}
+	lhs, rhs := expr.Operand(0), expr.Operand(1)
+	if _, ok := rhs.Value.(Var); ok {
+		lhs, rhs = rhs, lhs
+	}
+	v, ok := lhs.Value.(Var)
+	if !ok {
+		return "", nil
+	}
+	if _, ok := rhs.Value.(*ArrayComprehension); !ok {
+		return "", nil
+	}
+	return v, rhs
+}
+
+func isIntZero(t *Term) bool {
+	n, ok := t.Value.(Number)
+	if !ok {
+		return false
+	}
+	i, ok := n.Int()
+	return ok && i == 0
 }
 
 func getComprehensionIndex(

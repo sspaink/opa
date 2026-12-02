@@ -1592,6 +1592,153 @@ arr := [1, 2, 3, 4, 5]
 	}
 }
 
+func TestTopDownFirstOnlyComprehension(t *testing.T) {
+	t.Parallel()
+
+	n := func(ns ...string) []string { return ns }
+
+	tests := []struct {
+		note             string
+		module           string
+		disableEarlyExit bool
+		want             string   // value of data.test.p, "" if undefined
+		wantErr          string   // substring of the expected error
+		notes            []string // expected trace notes, in order; unchecked if nil
+	}{
+		{
+			note: "stops at first match",
+			module: `package test
+				p := [x | some x in [1, 2, 3, 4, 5]; trace(sprintf("%d", [x])); x > 2][0]`,
+			want:  `3`,
+			notes: n("1", "2", "3"),
+		},
+		{
+			note: "early exit disabled",
+			module: `package test
+				p := [x | some x in [1, 2, 3, 4, 5]; trace(sprintf("%d", [x])); x > 2][0]`,
+			disableEarlyExit: true,
+			want:             `3`,
+			notes:            n("1", "2", "3", "4", "5"),
+		},
+		{
+			note: "no match",
+			module: `package test
+				p := [x | some x in [1, 2, 3]; trace(sprintf("%d", [x])); x > 9][0]`,
+			notes: n("1", "2", "3"),
+		},
+		{
+			note: "array also used whole",
+			module: `package test
+				p := [arr[0], count(arr)] if {
+					arr := [x | some x in [1, 2, 3, 4, 5]; trace(sprintf("%d", [x])); x > 2]
+				}`,
+			want:  `[3, 3]`,
+			notes: n("1", "2", "3", "4", "5"),
+		},
+		{
+			note: "nested",
+			module: `package test
+				p := [y |
+					some x in [1, 2, 3]
+					trace(sprintf("x%d", [x]))
+					y := [z | some z in [1, 2, 3, 4]; trace(sprintf("z%d", [z])); z > x][0]
+				][0]`,
+			want:  `2`,
+			notes: n("x1", "z1", "z2"),
+		},
+		{
+			note: "inside every",
+			module: `package test
+				p if {
+					every x in [1, 2] {
+						[y | some y in [1, 2, 3]; trace(sprintf("%d-%d", [x, y])); y >= x][0]
+					}
+				}`,
+			want:  `true`,
+			notes: n("1-1", "2-1", "2-2"),
+		},
+		{
+			note: "conflict in a later element is not reached",
+			module: `package test
+				p := [y | some x in [1, 2]; y := f(x)][0]
+
+				f(x) := 0 if x == 1
+				f(x) := 1 if x == 2
+				f(x) := 2 if x == 2`,
+			want: `0`,
+		},
+		{
+			note: "conflict in a later element, early exit disabled",
+			module: `package test
+				p := [y | some x in [1, 2]; y := f(x)][0]
+
+				f(x) := 0 if x == 1
+				f(x) := 1 if x == 2
+				f(x) := 2 if x == 2`,
+			disableEarlyExit: true,
+			wantErr:          "conflicting values",
+		},
+		{
+			note: "conflict in the first element is still raised",
+			module: `package test
+				p := [y | some x in [1, 2]; y := f(x)][0]
+
+				f(x) := 1 if x == 1
+				f(x) := 2 if x == 1`,
+			wantErr: "conflicting values",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.note, func(t *testing.T) {
+			t.Parallel()
+
+			buf := NewBufferTracer()
+			qrs, err := NewQuery(ast.MustParseBody("data.test.p = x")).
+				WithCompiler(compileModules([]string{tc.module})).
+				WithStore(inmem.New()).
+				WithEarlyExit(!tc.disableEarlyExit).
+				WithTracer(buf).
+				Run(t.Context())
+
+			switch {
+			case tc.wantErr != "":
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %v (result: %v)", tc.wantErr, err, qrs)
+				}
+			case err != nil:
+				t.Fatal(err)
+			case tc.want == "":
+				if len(qrs) != 0 {
+					t.Fatalf("expected undefined, got %v", qrs)
+				}
+			case len(qrs) != 1:
+				t.Fatalf("expected one result, got %v", qrs)
+			default:
+				if exp, act := ast.MustParseTerm(tc.want), qrs[0][ast.Var("x")]; !exp.Equal(act) {
+					t.Errorf("expected %v, got %v", exp, act)
+				}
+			}
+
+			if tc.notes != nil {
+				var notes []string
+				for _, ev := range *buf {
+					if ev.Op == NoteOp {
+						notes = append(notes, ev.Message)
+					}
+				}
+				if !slices.Equal(notes, tc.notes) {
+					t.Errorf("expected notes %v, got %v", tc.notes, notes)
+				}
+			}
+
+			if t.Failed() {
+				PrettyTrace(os.Stderr, *buf)
+			}
+		})
+	}
+}
+
 func TestTopDownEvery(t *testing.T) {
 	t.Parallel()
 

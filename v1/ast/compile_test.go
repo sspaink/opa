@@ -12879,6 +12879,167 @@ func TestCompilerBuildComprehensionIndexKeySet(t *testing.T) {
 	}
 }
 
+func TestCompilerBuildComprehensionFirstOnly(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		note   string
+		module string
+		want   []string // source text of the comprehensions marked first-only
+	}{
+		{
+			note:   "indexed directly",
+			module: `p := [x | some x in input.xs; x > 0][0]`,
+			want:   []string{`[x | some x in input.xs; x > 0]`},
+		},
+		{
+			note: "assigned, then indexed",
+			module: `p if {
+				arr := [x | some x in input.xs]
+				arr[0] > 1
+			}`,
+			want: []string{`[x | some x in input.xs]`},
+		},
+		{
+			note:   "indexed, then further refs",
+			module: `p := arr[0].name if arr := [x | some x in input.xs]`,
+			want:   []string{`[x | some x in input.xs]`},
+		},
+		{
+			note: "indexed at 0 more than once",
+			module: `p if {
+				arr := [x | some x in input.xs]
+				arr[0] > 1
+				arr[0] < 10
+			}`,
+			want: []string{`[x | some x in input.xs]`},
+		},
+		{
+			note: "indexed at 0 in a nested comprehension",
+			module: `p := ys if {
+				arr := [x | some x in input.xs]
+				ys := [y | some z in input.zs; y := arr[0] + z]
+			}`,
+			want: []string{`[x | some x in input.xs]`},
+		},
+		{
+			note:   "nested, both indexed",
+			module: `p := [y | some x in input.xs; y := [z | some z in input.zs; z > x][0]][0]`,
+			want: []string{
+				`[y | some x in input.xs; y := [z | some z in input.zs; z > x][0]]`,
+				`[z | some z in input.zs; z > x]`,
+			},
+		},
+		{
+			note: "inside every",
+			module: `p if {
+				every x in input.xs {
+					[y | some y in input.ys; y > x][0] > 0
+				}
+			}`,
+			want: []string{`[y | some y in input.ys; y > x]`},
+		},
+		{
+			note:   "function body",
+			module: `f(xs) := [x | some x in xs; x > 0][0]`,
+			want:   []string{`[x | some x in xs; x > 0]`},
+		},
+		{
+			note:   "indexed at 1",
+			module: `p := [x | some x in input.xs][1]`,
+		},
+		{
+			note: "indexed by a var",
+			module: `p := arr[i] if {
+				arr := [x | some x in input.xs]
+				some i in input.is
+			}`,
+		},
+		{
+			note: "also passed to a function",
+			module: `p if {
+				arr := [x | some x in input.xs]
+				arr[0] > 1
+				count(arr) > 1
+			}`,
+		},
+		{
+			note: "also returned whole",
+			module: `p := arr if {
+				arr := [x | some x in input.xs]
+				arr[0] > 1
+			}`,
+		},
+		{
+			note:   "never read",
+			module: `p if _ = [x | some x in input.xs]`,
+		},
+		{
+			note:   "set comprehension",
+			module: `p if {x | some x in input.xs}[0]`,
+		},
+		{
+			note: "with modifier",
+			module: `p if {
+				arr := [x | some x in input.xs] with input.xs as [1]
+				arr[0] > 1
+			}`,
+		},
+		{
+			note:   "compared with a function arg",
+			module: `f(arr) := arr[0] if arr = [x | some x in input.xs]`,
+		},
+		{
+			note: "compared with a function arg in an else body",
+			module: `f(arr) := 1 if {
+				false
+			} else := y if {
+				arr = [x | some x in input.xs]
+				y := arr[0]
+			}`,
+		},
+		{
+			note: "compared with a var bound in the enclosing body",
+			module: `p := ys if {
+				arr = [1, 2]
+				ys := [y | arr = [x | some x in input.xs]; y := arr[0]]
+			}`,
+		},
+		{
+			note: "same var assigned in sibling bodies",
+			module: `p := [a, b] if {
+				a := [y | arr = [x | some x in input.xs]; y := arr[0]]
+				b := [y | arr = [x | some x in input.ys]; y := arr[0]]
+			}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.note, func(t *testing.T) {
+			t.Parallel()
+
+			compiler := NewCompiler()
+			compiler.Compile(map[string]*Module{"test.rego": MustParseModule("package test\n\n" + tc.module)})
+			if compiler.Failed() {
+				t.Fatal(compiler.Errors)
+			}
+
+			var got []string
+			WalkTerms(compiler.Modules["test.rego"], func(x *Term) bool {
+				if compiler.ComprehensionFirstOnly(x) {
+					got = append(got, string(x.Location.Text))
+				}
+				return false
+			})
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("expected first-only comprehensions %q, got %q\n%v", tc.want, got, compiler.Modules["test.rego"])
+			}
+		})
+	}
+}
+
 func TestCompilerBuildRequiredCapabilities(t *testing.T) {
 	tests := []struct {
 		note     string
