@@ -3519,6 +3519,33 @@ func TestCompilerExprExpansion(t *testing.T) {
 			},
 		},
 		{
+			note:  "composites: refs with vars",
+			input: "[[1, 2, 3][i], i * 2]",
+			expected: []*Expr{
+				MustParseExpr("__local0__ = [1, 2, 3]"),
+				MustParseExpr("__local1__ = __local0__[i]"),
+				MustParseExpr("mul(i, 2, __local2__)"),
+				MustParseExpr("[__local1__, __local2__]"),
+			},
+		},
+		{
+			note:  "composites: ground refs",
+			input: "{data.a[i]: data.b}",
+			expected: []*Expr{
+				MustParseExpr("__local0__ = data.a[i]"),
+				MustParseExpr("{__local0__: data.b}"),
+			},
+		},
+		{
+			note:  "composites: negated",
+			input: "not [[1, 2, 3][i], i * 2]",
+			expected: []*Expr{
+				MustParseExpr("__local0__ = [1, 2, 3]"),
+				MustParseExpr("mul(i, 2, __local1__)"),
+				MustParseExpr("not [__local0__[i], __local1__]"),
+			},
+		},
+		{
 			note:  "unify",
 			input: "f(x) = g(x)",
 			expected: []*Expr{
@@ -8391,11 +8418,11 @@ func TestCompilerRewriteComprehensionTerm(t *testing.T) {
 	assertNotFailed(t, c)
 
 	arrCompRule := c.Modules["head"].Rules[2]
-	exp1 := MustParseRule(`arr_comp = [__local0__ | data.head.arr[j] = x; __local0__ = [x[i]]] { true }`)
+	exp1 := MustParseRule(`arr_comp = [[__local0__] | data.head.arr[j] = x; __local0__ = x[i]] { true }`)
 	assertRulesEqual(t, arrCompRule, exp1)
 
 	setCompRule := c.Modules["head"].Rules[3]
-	exp2 := MustParseRule(`set_comp = {__local1__ | data.head.arr[j] = x; __local1__ = [x[i]]} { true }`)
+	exp2 := MustParseRule(`set_comp = {[__local1__] | data.head.arr[j] = x; __local1__ = x[i]} { true }`)
 	assertRulesEqual(t, setCompRule, exp2)
 
 	objCompRule := c.Modules["head"].Rules[4]

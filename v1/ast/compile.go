@@ -7531,17 +7531,17 @@ func rewriteDynamicsComprehensionBody(original *Expr, f *equalityFactory, body B
 
 func rewriteExprTermsInHead(gen *localVarGenerator, rule *Rule) {
 	for i := range rule.Head.Args {
-		support, output := expandExprTerm(gen, rule.Head.Args[i])
+		support, output := expandExprTerm(gen, rule.Head.Args[i], true)
 		rule.Body = appendToBody(rule.Body, support...)
 		rule.Head.Args[i] = output
 	}
 	if rule.Head.Key != nil {
-		support, output := expandExprTerm(gen, rule.Head.Key)
+		support, output := expandExprTerm(gen, rule.Head.Key, true)
 		rule.Body = appendToBody(rule.Body, support...)
 		rule.Head.Key = output
 	}
 	if rule.Head.Value != nil {
-		support, output := expandExprTerm(gen, rule.Head.Value)
+		support, output := expandExprTerm(gen, rule.Head.Value, true)
 		rule.Body = appendToBody(rule.Body, support...)
 		rule.Head.Value = output
 	}
@@ -7617,14 +7617,17 @@ func rewriteExprTermsInBody(gen *localVarGenerator, body Body) Body {
 }
 
 func expandExpr(gen *localVarGenerator, expr *Expr) (result []*Expr) {
+	// Refs hoisted out of a negated expression would bind their vars outside
+	// the negation, making it valid for some binding instead of an unsafe var.
+	hoistRefs := !expr.Negated
 	for i := range expr.With {
-		extras, value := expandExprTerm(gen, expr.With[i].Value)
+		extras, value := expandExprTerm(gen, expr.With[i].Value, hoistRefs)
 		expr.With[i].Value = value
 		result = append(result, extras...)
 	}
 	switch terms := expr.Terms.(type) {
 	case *Term:
-		extras, term := expandExprTerm(gen, terms)
+		extras, term := expandExprTerm(gen, terms, hoistRefs)
 		if len(expr.With) > 0 {
 			for i := range extras {
 				extras[i].With = expr.With
@@ -7635,7 +7638,7 @@ func expandExpr(gen *localVarGenerator, expr *Expr) (result []*Expr) {
 	case []*Term:
 		for i := 1; i < len(terms); i++ {
 			var extras []*Expr
-			extras, terms[i] = expandExprTerm(gen, terms[i])
+			extras, terms[i] = expandExprTerm(gen, terms[i], hoistRefs)
 			connectGeneratedExprs(expr, extras...)
 			if len(expr.With) > 0 {
 				for i := range extras {
@@ -7680,14 +7683,20 @@ func connectGeneratedExprs(parent *Expr, children ...*Expr) {
 	}
 }
 
-func expandExprTerm(gen *localVarGenerator, term *Term) (support []*Expr, output *Term) {
+// expandExprTerm hoists the calls in term into support expressions, replacing
+// them with the generated vars holding their results. With hoistRefs, refs with
+// vars nested in composites are hoisted too: a ref left in the composite binds
+// its vars only as part of the expression that consumes the call results, so a
+// call depending on those vars, like i * 2 in [[1, 2][i], i * 2], would be
+// unsafe.
+func expandExprTerm(gen *localVarGenerator, term *Term, hoistRefs bool) (support []*Expr, output *Term) {
 	output = term
 
 	switch v := term.Value.(type) {
 	case Call:
 		for i := 1; i < len(v); i++ {
 			var extras []*Expr
-			extras, v[i] = expandExprTerm(gen, v[i])
+			extras, v[i] = expandExprTerm(gen, v[i], hoistRefs)
 			support = append(support, extras...)
 		}
 		output = NewTerm(gen.Generate()).SetLocation(term.Location)
@@ -7695,13 +7704,13 @@ func expandExprTerm(gen *localVarGenerator, term *Term) (support []*Expr, output
 		expr.Generated = true
 		support = append(support, expr)
 	case Ref:
-		support = expandExprRef(gen, v)
+		support = expandExprRef(gen, v, hoistRefs)
 	case *Array:
-		support = expandExprTermArray(gen, v)
+		support = expandExprTermArray(gen, v, hoistRefs)
 	case *object:
 		cpy, _ := v.Map(func(k, v *Term) (*Term, *Term, error) {
-			extras1, expandedKey := expandExprTerm(gen, k)
-			extras2, expandedValue := expandExprTerm(gen, v)
+			extras1, expandedKey := expandExprTermElem(gen, k, hoistRefs)
+			extras2, expandedValue := expandExprTermElem(gen, v, hoistRefs)
 			support = append(support, extras1...)
 			support = append(support, extras2...)
 			return expandedKey, expandedValue, nil
@@ -7709,24 +7718,24 @@ func expandExprTerm(gen *localVarGenerator, term *Term) (support []*Expr, output
 		output = NewTerm(cpy).SetLocation(term.Location)
 	case *set:
 		cpy, _ := v.Map(func(x *Term) (*Term, error) {
-			extras, expanded := expandExprTerm(gen, x)
+			extras, expanded := expandExprTermElem(gen, x, hoistRefs)
 			support = append(support, extras...)
 			return expanded, nil
 		})
 		output = NewTerm(cpy).SetLocation(term.Location)
 	case *ArrayComprehension:
-		support, term := expandExprTerm(gen, v.Term)
+		support, term := expandExprTerm(gen, v.Term, true)
 		v.Term = term
 		v.Body = rewriteExprTermsInBody(gen, appendToBody(v.Body, support...))
 	case *SetComprehension:
-		support, term := expandExprTerm(gen, v.Term)
+		support, term := expandExprTerm(gen, v.Term, true)
 		v.Term = term
 		v.Body = rewriteExprTermsInBody(gen, appendToBody(v.Body, support...))
 	case *ObjectComprehension:
-		support, key := expandExprTerm(gen, v.Key)
+		support, key := expandExprTerm(gen, v.Key, true)
 		v.Body = appendToBody(v.Body, support...)
 		v.Key = key
-		support, value := expandExprTerm(gen, v.Value)
+		support, value := expandExprTerm(gen, v.Value, true)
 		v.Value = value
 		v.Body = rewriteExprTermsInBody(gen, appendToBody(v.Body, support...))
 	case *Not:
@@ -7736,7 +7745,19 @@ func expandExprTerm(gen *localVarGenerator, term *Term) (support []*Expr, output
 	return
 }
 
-func expandExprRef(gen *localVarGenerator, v []*Term) (support []*Expr) {
+// expandExprTermElem expands an element of a composite term, see expandExprTerm.
+func expandExprTermElem(gen *localVarGenerator, term *Term, hoistRefs bool) (support []*Expr, output *Term) {
+	support, output = expandExprTerm(gen, term, hoistRefs)
+	if ref, ok := output.Value.(Ref); ok && hoistRefs && !ref.IsGround() {
+		eq := newEqualityFactory(gen).Generate(output)
+		output = eq.Operand(0)
+		gen.recordSubject(output.Value.(Var), eq.Operand(1))
+		support = append(support, eq)
+	}
+	return
+}
+
+func expandExprRef(gen *localVarGenerator, v []*Term, hoistRefs bool) (support []*Expr) {
 	// Start by calling a normal expandExprTerm on all terms.
 	for i := range v {
 		// A call in a ref, e.g. the opa.runtime() in opa.runtime()[0].foo, is
@@ -7750,7 +7771,7 @@ func expandExprRef(gen *localVarGenerator, v []*Term) (support []*Expr) {
 		}
 
 		var extras []*Expr
-		extras, v[i] = expandExprTerm(gen, v[i])
+		extras, v[i] = expandExprTerm(gen, v[i], hoistRefs)
 		support = append(support, extras...)
 
 		if local, ok := v[i].Value.(Var); ok && subject != nil {
@@ -7782,9 +7803,9 @@ func expandExprRef(gen *localVarGenerator, v []*Term) (support []*Expr) {
 	return
 }
 
-func expandExprTermArray(gen *localVarGenerator, arr *Array) (support []*Expr) {
+func expandExprTermArray(gen *localVarGenerator, arr *Array, hoistRefs bool) (support []*Expr) {
 	for i := range arr.Len() {
-		extras, v := expandExprTerm(gen, arr.Elem(i))
+		extras, v := expandExprTermElem(gen, arr.Elem(i), hoistRefs)
 		arr.set(i, v)
 		support = append(support, extras...)
 	}

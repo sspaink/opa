@@ -1,0 +1,73 @@
+---
+cases:
+  - note: safety/term expr with a ref and a call over its var
+    query: data.test.p = x
+    modules:
+      - |
+        package test
+
+        p contains i if {
+        	[[1, 2, 3][i], i, i * 2]
+        }
+    want_result:
+      - x:
+          - 0
+          - 1
+          - 2
+    sort_bindings: true
+  - note: safety/assignment with a ref and a call over its var
+    query: data.test.p = x
+    modules:
+      - |
+        package test
+
+        p contains x if {
+        	x := {data.a[i]: i * 2}
+        }
+    data:
+      a: [foo, bar]
+    want_result:
+      - x:
+          - bar: 2
+          - foo: 0
+    sort_bindings: true
+  - note: safety/call over a composite with a ref and a call over its var
+    query: data.test.p = x
+    modules:
+      - |
+        package test
+
+        p contains n if {
+        	n := count({[1, 2, 3][i], i * 2})
+        }
+    want_result:
+      - x:
+          - 1
+          - 2
+    sort_bindings: true
+  - note: safety/rule head with a ref and a call over its var
+    query: data.test.p = x
+    modules:
+      - |
+        package test
+
+        p contains [[1, 2, 3][i], i * 2]
+    want_result:
+      - x:
+          - [1, 0]
+          - [2, 2]
+          - [3, 4]
+    sort_bindings: true
+  - note: safety/comprehension head with a ref and a call over its var
+    query: data.test.p = x
+    modules:
+      - |
+        package test
+
+        p := [[y[i], i * 2] | y := [1, 2, 3]]
+    want_result:
+      - x:
+          - [1, 0]
+          - [2, 2]
+          - [3, 4]
+    sort_bindings: true
