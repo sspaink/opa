@@ -100,6 +100,33 @@ By default, OPA binds to `localhost`, which prevents the OPA server from being e
 
 In situations where OPA is not intended to be exposed to remote services, it is recommended to bind OPA to the localhost interface, which only allows connections from the same machine. If it is necessary to expose OPA to remote services, ensure to follow the security recommendations on this page, such as requiring authentication.
 
+## Locked-down Server
+
+`opa serve` starts OPA as a server, like `opa run --server`, but turns off the
+features below unless they are enabled with a flag. Use it when the clients that
+can reach OPA should only ask it for policy decisions.
+
+| Feature                                                                             | When turned off                                 | Flag to enable            |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------- |
+| [Policy API](./rest-api#policy-api)                                                 | `403` on `/v1/policies`                         | `--enable-policy-api`     |
+| Writes through the [Data API](./rest-api#data-api)                                  | `403` on `PUT`, `PATCH` and `DELETE` `/v1/data` | `--enable-data-write-api` |
+| Ad-hoc queries through the [Query API](./rest-api#query-api) and `POST /v1/compile` | `403`                                           | `--enable-query-api`      |
+| The `explain`, `instrument`, `metrics` and `provenance` query parameters            | `400`                                           | `--enable-debug-params`   |
+| [Version check](./privacy) against GitHub releases                                  | not sent                                        | `--enable-version-check`  |
+
+The `/metrics` endpoint is only served on the
+[diagnostic listener](#secure-health-and-monitoring) (`--diagnostic-addr`), and
+`--v0-compatible` does not change the default listening address from
+`localhost:8181`.
+
+These features can only be turned on with command-line flags or the matching
+`OPA_SERVE_*` environment variables, so a configuration file or a
+[discovery](./management-discovery) bundle cannot enable them.
+
+Turning them off does not replace authentication and authorization: anyone who
+can reach OPA can still ask for any policy decision and read any document
+through `GET /v1/data`.
+
 ## Authentication and Authorization
 
 This section shows how to configure OPA to authenticate and authorize client
@@ -668,7 +695,8 @@ The configuration above would expose only `/health` and `/metrics` API's on port
 `8282` while keeping the normal REST API bound to `localhost:8181`.
 
 > When the diagnostic listener is enabled, the `/metrics` and `/health` APIs will
-> still be exposed on the normal listener.
+> still be exposed on the normal listener. With `opa serve`, `/metrics` is only
+> exposed on the diagnostic listener.
 
 ## Hardened Configuration Example
 
@@ -697,15 +725,16 @@ allow if {
 }
 ```
 
-The example below shows flags that tell OPA to:
+The example below uses [`opa serve`](#locked-down-server), so the APIs for
+managing policies and data and for ad-hoc queries are off, and shows flags that
+tell OPA to:
 
 - Authorize all API requests (`--authorization=basic`)
 - Listen on localhost for HTTPS (not HTTP!) connections (`--addr`, `--tls-cert-file`, `--tls-private-key-file`)
 - Download bundles from a remote HTTPS endpoint (`--set` flags and `--set-file` flag)
 
 ```bash
-opa run \
-    --server \
+opa serve \
     --authorization=basic \
     --addr=https://localhost:8181 \
     --tls-cert-file=/var/tmp/server.crt \
